@@ -74,10 +74,6 @@ def char_keysym(ch: str) -> int:
     return code if code < 0x100 else 0x01000000 | code
 
 
-# How long a click waits for the window manager to bring its window forward.
-FOCUS_WAIT_S = 0.3
-
-
 class X11Backend:
     name = "xtest"
     max_type_chars = 1_000  # keeps one line short enough to stop between lines
@@ -131,22 +127,6 @@ class X11Backend:
         self._t.XTestFakeMotionEvent(self._c.d, -1, ix, iy, 0)
         self._c.x.XSync(self._c.d, 0)
 
-    def _wait_for_focus(self) -> None:
-        """After a press: until the clicked window is the active one.
-
-        The window manager moves the focus a little after the press. Keys sent
-        before that go to the old window, and a confirmation prompt opened
-        before that takes the terminal for the app being worked in.
-        Returns at once when no managed window was clicked (a menu, no window
-        manager) or it is active already. A panel never becomes active, so a
-        click on one takes the whole wait."""
-        clicked = self._c.window_at_pointer(self._c.longs(self._c.root, "_NET_CLIENT_LIST"))
-        if clicked is None:
-            return
-        end = time.monotonic() + FOCUS_WAIT_S
-        while self._c.longs(self._c.root, "_NET_ACTIVE_WINDOW")[:1] != [clicked] and time.monotonic() < end:
-            time.sleep(0.005)
-
     def post(self, e: OSEvent) -> None:
         if e.kind == "sleep":
             time.sleep(e.ms / 1000.0)
@@ -155,8 +135,6 @@ class X11Backend:
                 self._move(e.x, e.y)
             if e.kind in {"mouse_down", "mouse_up"}:
                 self._button(BUTTONS[e.button], e.kind == "mouse_down")
-                if e.kind == "mouse_down":
-                    self._wait_for_focus()
             elif e.kind == "scroll":
                 # OSEvent: vertical negative = down, horizontal positive = left.
                 for n, plus, minus in ((e.dy, WHEEL_UP, WHEEL_DOWN), (e.dx, WHEEL_LEFT, WHEEL_RIGHT)):
