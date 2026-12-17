@@ -168,3 +168,52 @@ def test_the_read_tool_is_offered_only_with_a_reader(monkeypatch, tmp_path):
     assert "read" in tools and result == {"ok": True, "text": "what is first? 640"}
     tools, result = asyncio.run(run(None))
     assert "read" not in tools and result["ok"] is False
+
+
+def test_the_sandbox_runs_commands_and_leaves_programs_open(monkeypatch, tmp_path):
+    from freefall.talk import Runner
+
+    monkeypatch.setenv("GEMINI_API_KEY", "secret")
+    lines: list[str] = []
+    run = Runner(lines.append, timeout=1.0)
+
+    async def go():
+        assert await run("echo hi; echo ${GEMINI_API_KEY:-none}") == {"ok": True, "output": "hi\nnone"}
+        failed = await run("echo no >&2; exit 3")
+        assert failed == {"ok": False, "error": "exit code 3", "output": "no"}
+        assert (await run("sleep 5 &"))["ok"] is True  # at once, not after 5 s
+        assert (await run("echo begun; sleep 30"))["still_running"] is True
+        (p,) = run.going
+        run.stop()
+        assert p.wait(5) != 0
+
+    asyncio.run(asyncio.wait_for(go(), 10))
+    assert lines[0].startswith("  [runs] echo hi")
+
+
+def test_only_the_sandbox_offers_run_and_drops_the_limits(monkeypatch, tmp_path):
+    from freefall.live import LiveAgent, Resolver
+    from freefall.live.fake import FakeLiveBackend
+    from freefall.talk import NOTES, sandbox_notes
+
+    async def run(runner):
+        c, _ = client(monkeypatch, tmp_path)
+        c.session.live_runner = runner
+        backend = FakeLiveBackend()
+        agent = LiveAgent(c.session, backend, Resolver(None, None, c.session.ring.newest), None)
+        await agent.start()
+        try:
+            return backend.tools, await agent.tool_run("ls")
+        finally:
+            await agent.close()
+            await c.session.close()
+
+    async def runner(command):
+        return {"ok": True, "output": command}
+
+    tools, result = asyncio.run(run(runner))
+    assert "run" in tools and result == {"ok": True, "output": "ls"}
+    tools, result = asyncio.run(run(None))
+    assert "run" not in tools and result["ok"] is False
+    assert "You cannot start programs" in NOTES and "type y in your terminal" in NOTES
+    assert "You cannot start programs" not in sandbox_notes() and "type y in your terminal" not in sandbox_notes()

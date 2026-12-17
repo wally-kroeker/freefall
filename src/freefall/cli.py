@@ -1290,11 +1290,20 @@ def cmd_talk(args) -> int:
 
     spec = args.live_provider or cfg.live_provider or DEFAULT_LIVE
     print(f"Your microphone and this screen go to {spec} until you end the conversation.")
+    if args.sandbox:
+        print("SANDBOX: it runs shell commands, clicks and types without asking. Only for a throwaway computer.")
     if args.live and not args.yes_live and not _confirm_live():
         return 2
     try:
         return asyncio.run(
-            talk(cfg, live=args.live, live_provider=args.live_provider, speak=not args.silent, minutes=args.minutes)
+            talk(
+                cfg,
+                live=args.live,
+                live_provider=args.live_provider,
+                speak=not args.silent,
+                minutes=args.minutes,
+                sandbox=args.sandbox,
+            )
         )
     except KeyboardInterrupt:
         print("\nended (Ctrl+C); held keys released")
@@ -1566,6 +1575,11 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--decider", help="safety check: local | vendor:model")
     t.add_argument("--live", action="store_true", help="inject real input (without it nothing is clicked or typed)")
     t.add_argument("--yes-live", action="store_true", help="skip the interactive live-mode confirmation")
+    t.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="for a throwaway computer only: never ask, and let the model run any shell command",
+    )
     t.add_argument("--silent", action="store_true", help="show the answers as text only")
     t.add_argument("--minutes", type=float, default=15, help="end the conversation after this long (default: 15)")
     t.set_defaults(func=cmd_talk)

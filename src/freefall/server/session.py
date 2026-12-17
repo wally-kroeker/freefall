@@ -313,6 +313,7 @@ class Session:
         # Live start attempts so far: a late stop of an older Live reports its
         # end only when no newer attempt came since (live_stop, public #1374).
         self.live_starts = 0
+        self.live_runner = None  # the `run` tool (talk.py --sandbox)
         self.live_reader = None  # async (question, frame) -> text: gives the Live model the `read` tool
         self.live_notes = ""  # added to the Live model's instructions (talk.py)
         # Set from session.create: the app the client aims input at, if any.

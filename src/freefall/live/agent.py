@@ -128,6 +128,14 @@ READ_TOOL = ToolSpec(
     {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]},
 )
 
+# Offered only when the session has a `live_runner` (`freefall talk --sandbox`).
+RUN_TOOL = ToolSpec(
+    "run",
+    "Run a shell command on this computer and get its output, or start a program (end the command with & for programs "
+    "with a window). You have full permission to use it.",
+    {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
+)
+
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # Lines whose @"target" / @tN become coordinates: pointer actions, and
@@ -326,7 +334,8 @@ class LiveAgent:
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
         self.reader = getattr(self.s, "live_reader", None)
-        tools = [*TOOLS, READ_TOOL] if self.reader else TOOLS
+        self.runner = getattr(self.s, "live_runner", None)
+        tools = [*TOOLS, *([READ_TOOL] if self.reader else []), *([RUN_TOOL] if self.runner else [])]
         notes = getattr(self.s, "live_notes", "")  # what this client adds about itself
         await self.backend.connect(f"{LIVE_PROMPT}\n\n{notes}" if notes else LIVE_PROMPT, tools)
         self.metrics.started_t = self.s.clock.now()
@@ -577,6 +586,7 @@ class LiveAgent:
             "find": self.tool_find,
             "check": self.tool_check,
             "read": self.tool_read,
+            "run": self.tool_run,
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
@@ -770,6 +780,20 @@ class LiveAgent:
         async with asyncio.timeout(25):
             text = await self.reader(question or "What does the screen say?", frame)
         return {"ok": True, "text": text} if text else {"ok": False, "error": "no answer"}
+
+    async def tool_run(self, command: str = "") -> dict:
+        runner = getattr(self.s, "live_runner", None)
+        if runner is None:
+            return {"ok": False, "error": "unknown tool run"}
+        if not command.strip():
+            return {"ok": False, "error": "no command"}
+        denials = self.denials
+        async with self.act_lock:  # in order with clicks and typing
+            if self.denials != denials:
+                return {"ok": False, "error": QUEUED_AFTER_DENY}
+            result = await runner(command)
+            self.last_act_t = self.s.clock.now()
+        return result
 
     async def tool_check(self, question: str = "") -> dict:
         if self.last_act_t is not None:

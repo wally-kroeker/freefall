@@ -55,3 +55,8 @@ to click (`--grounder`, default `gemini:gemini-3.5-flash`).
 Questions before typing are still answered in the terminal with `y`. Keys never go
 to Freefall's own terminal: the app to type into has to be on the screen.
 It cannot open programs or draw on the screen here.
+
+`--sandbox` is for a throwaway computer (a container or a VM with nothing private
+in it). It never asks, and the model gets a `run` tool: any shell command, as your
+user, including starting and installing programs. A web page it reads could then
+talk it into running something, so never use it on your own computer.
