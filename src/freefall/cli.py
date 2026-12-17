@@ -1202,10 +1202,15 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         # A microphone has no end of file. Report each kind of final failure
         # once while waiting for the first request, then let the user retry.
         warned_stt = warned_decision = False
+        seen = 0
         async for chunk in source:
             yield chunk
             if first.done():
                 continue
+            for ev in pipe.events[seen:]:
+                if ev.kind == "ignored":
+                    out(f"heard {ev.text!r}, not taken as a request. Say what to do, like 'open ...'. Still listening.")
+            seen = len(pipe.events)
             if not warned_stt and pipe.stt_failures:
                 out(f"speech-to-text failed ({pipe.stt_failures[-1]}). Check --stt. Still listening.")
                 warned_stt = True

@@ -56,7 +56,9 @@ from __future__ import annotations
 import asyncio
 import bisect
 import math
+import os
 import re
+import sys
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -2108,6 +2110,10 @@ class SafetyGate:
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
     prompt = f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
+    if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+        from ..act.x11 import raise_own_terminal
+
+        raise_own_terminal()
     try:
         async with asyncio.timeout(60):
             # Keys typed before the prompt opened are discarded; a failed

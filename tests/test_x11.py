@@ -240,3 +240,19 @@ def test_other_desktops_are_named_or_refused(monkeypatch):
         _linux.desktop()
     monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "x")
     assert _linux.desktop() == "hyprland"
+
+
+def test_raise_own_terminal_without_a_usable_window_does_nothing(monkeypatch):
+    from freefall.act import x11
+
+    class NoConnection:
+        def __init__(self):
+            raise x11._x11.XError("no display")
+
+    monkeypatch.setattr(x11._x11, "Connection", NoConnection)
+    for value in (None, "", "not a number", "123"):
+        if value is None:
+            monkeypatch.delenv("WINDOWID", raising=False)
+        else:
+            monkeypatch.setenv("WINDOWID", value)
+        assert x11.raise_own_terminal() is False

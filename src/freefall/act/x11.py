@@ -9,6 +9,7 @@ permission and arrive even while an app grabs the keyboard.
 from __future__ import annotations
 
 import ctypes as C
+import os
 import select
 import threading
 import time
@@ -248,6 +249,34 @@ def stop_monitor(monitor) -> None:
 
 
 # ---------------------------------------------------------------- app in front
+def _ask_active(c: _x11.Connection, window: int) -> None:
+    """Ask the window manager to give `window` the focus."""
+    e = _x11.XEvent()
+    e.xclient.type = 33  # ClientMessage
+    e.xclient.window = window
+    e.xclient.message_type = c.atom("_NET_ACTIVE_WINDOW")
+    e.xclient.format = 32
+    e.xclient.data[0] = 2  # asked for by the user, through a tool
+    masks = (1 << 19) | (1 << 20)  # SubstructureNotify | SubstructureRedirect
+    c.x.XSendEvent(c.d, c.root, 0, masks, C.byref(e))
+    c.x.XSync(c.d, 0)
+
+
+def raise_own_terminal() -> bool:
+    """Bring the terminal Freefall runs in to the front, so the answer to a
+    question typed there does not land in the app being driven. The terminal
+    names its window in WINDOWID; without it nothing happens."""
+    try:
+        window = int(os.environ.get("WINDOWID", ""))
+        with _x11.Connection() as c:
+            if window not in c.longs(c.root, "_NET_CLIENT_LIST"):
+                return False
+            _ask_active(c, window)
+    except (ValueError, _x11.XError):
+        return False
+    return True
+
+
 class X11FrontApp:
     """focus.FrontApp through the window manager's EWMH properties: after a
     confirmation in the terminal, keys go back to the app, not the terminal."""
@@ -270,15 +299,7 @@ class X11FrontApp:
                 windows = self._windows(c, pid)
                 if not windows:
                     return False
-                e = _x11.XEvent()
-                e.xclient.type = 33  # ClientMessage
-                e.xclient.window = windows[-1]
-                e.xclient.message_type = c.atom("_NET_ACTIVE_WINDOW")
-                e.xclient.format = 32
-                e.xclient.data[0] = 2  # asked for by the user, through a tool
-                masks = (1 << 19) | (1 << 20)  # SubstructureNotify | SubstructureRedirect
-                c.x.XSendEvent(c.d, c.root, 0, masks, C.byref(e))
-                c.x.XSync(c.d, 0)
+                _ask_active(c, windows[-1])
         except _x11.XError:
             return False
         return True
