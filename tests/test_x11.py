@@ -12,6 +12,7 @@ import ctypes as C
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -149,6 +150,37 @@ def test_click_lands_where_it_was_aimed(x11, window):
     assert run(x11, "click 640 300").error is None
     assert until(lambda: len(window.read().buttons) >= 2)
     assert window.buttons == [(4, 640, 300, 1), (5, 640, 300, 1)]
+
+
+@needs_x
+def test_a_click_waits_until_the_window_manager_brings_the_window_forward(x11, window):
+    """Keys after a click must not reach the window that had the focus before."""
+    x = window.c.x
+    x.XChangeProperty.argtypes = [C.c_void_p, C.c_ulong, C.c_ulong, C.c_ulong, C.c_int, C.c_int, C.c_void_p, C.c_int]
+
+    def say(name, value):  # what a window manager would publish
+        data = (C.c_ulong * 1)(value)
+        x.XChangeProperty(window.c.d, window.c.root, window.c.atom(name), 33, 32, 0, data, 1)  # 33: WINDOW
+        x.XSync(window.c.d, 0)
+
+    try:
+        say("_NET_CLIENT_LIST", window.w)
+        say("_NET_ACTIVE_WINDOW", window.c.root)  # some other window
+        slow = threading.Timer(0.1, say, ("_NET_ACTIVE_WINDOW", window.w))
+        slow.start()
+        error = run(x11, "click 640 300").error
+        active = window.c.longs(window.c.root, "_NET_ACTIVE_WINDOW")
+        slow.join()
+        assert error is None and active == [window.w]
+        say("_NET_ACTIVE_WINDOW", window.c.root)  # one that never comes forward
+        start = time.monotonic()
+        assert run(x11, "click 640 300").error is None
+        assert x11.FOCUS_WAIT_S <= time.monotonic() - start < 2
+    finally:
+        x.XDeleteProperty.argtypes = [C.c_void_p, C.c_ulong, C.c_ulong]
+        for name in ("_NET_CLIENT_LIST", "_NET_ACTIVE_WINDOW"):
+            x.XDeleteProperty(window.c.d, window.c.root, window.c.atom(name))
+        x.XSync(window.c.d, 0)
 
 
 @needs_x

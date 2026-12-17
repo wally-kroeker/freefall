@@ -198,6 +198,20 @@ class Connection:
         )
         return float(x.value), float(y.value)
 
+    def window_at_pointer(self, windows: list[int]) -> int | None:
+        """The one of `windows` the pointer is in, None if it is in none."""
+        at = self.root
+        root, child, i, m = c_window(), c_window(), C.c_int(), C.c_uint()
+        while at:
+            if at in windows:
+                return at
+            child.value = 0
+            same_screen = self.x.XQueryPointer(
+                self.d, at, C.byref(root), C.byref(child), *[C.byref(i)] * 4, C.byref(m)
+            )  # fmt: skip
+            at = child.value if same_screen else 0
+        return None
+
     def atom(self, name: str) -> int:
         return self.x.XInternAtom(self.d, name.encode(), 0)
 
