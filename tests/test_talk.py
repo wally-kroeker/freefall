@@ -182,7 +182,8 @@ def test_the_sandbox_runs_commands_and_leaves_programs_open(monkeypatch, tmp_pat
         failed = await run("echo no >&2; exit 3")
         assert failed == {"ok": False, "error": "exit code 3", "output": "no"}
         assert (await run("sleep 5 &"))["ok"] is True  # at once, not after 5 s
-        assert (await run("echo begun; sleep 30"))["still_running"] is True
+        slow = await run("echo begun; sleep 30")
+        assert slow["still_running"] is True and slow["output"] == "begun"
         (p,) = run.going
         run.stop()
         assert p.wait(5) != 0
@@ -217,3 +218,24 @@ def test_only_the_sandbox_offers_run_and_drops_the_limits(monkeypatch, tmp_path)
     assert "run" not in tools and result["ok"] is False
     assert "You cannot start programs" in NOTES and "type y in your terminal" in NOTES
     assert "You cannot start programs" not in sandbox_notes() and "type y in your terminal" not in sandbox_notes()
+
+
+def test_a_slow_command_goes_on_when_the_user_speaks_and_reports_its_end():
+    from freefall.talk import Runner
+
+    notes: list[str] = []
+
+    async def notify(text):
+        notes.append(text)
+
+    async def go():
+        run = Runner(lambda _: None, timeout=5, notify=notify)
+        call = asyncio.create_task(run("sleep 0.6; echo installed"))
+        await asyncio.sleep(0.2)
+        call.cancel()  # what talking over it does
+        await asyncio.gather(call, return_exceptions=True)
+        while not notes:
+            await asyncio.sleep(0.05)
+
+    asyncio.run(asyncio.wait_for(go(), 10))
+    assert "finished" in notes[0] and "installed" in notes[0]

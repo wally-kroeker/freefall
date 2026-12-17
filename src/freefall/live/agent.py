@@ -336,6 +336,8 @@ class LiveAgent:
         self.reader = getattr(self.s, "live_reader", None)
         self.runner = getattr(self.s, "live_runner", None)
         tools = [*TOOLS, *([READ_TOOL] if self.reader else []), *([RUN_TOOL] if self.runner else [])]
+        self.extra = getattr(self.s, "live_tools", {})  # name: (ToolSpec, handler)
+        tools += [spec for spec, _ in self.extra.values()]
         notes = getattr(self.s, "live_notes", "")  # what this client adds about itself
         await self.backend.connect(f"{LIVE_PROMPT}\n\n{notes}" if notes else LIVE_PROMPT, tools)
         self.metrics.started_t = self.s.clock.now()
@@ -575,6 +577,8 @@ class LiveAgent:
         self.agent_text = ""
         self.trace.append({"t": round(s.clock.now(), 3), "spoken_stop": True})
         await s.emit("live.activity", who="agent", active=False, interrupted=True)
+        if runner := getattr(s, "live_runner", None):
+            runner.stop()
         await s.stop()
 
     # ------------------------------------------------------------------- tools
@@ -590,7 +594,7 @@ class LiveAgent:
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
-        }.get(ev.name)
+        }.get(ev.name) or getattr(self.s, "live_tools", {}).get(ev.name, (None, None))[1]
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:

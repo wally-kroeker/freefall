@@ -22,10 +22,12 @@ import sys
 import tempfile
 import threading
 from collections import OrderedDict
+from pathlib import Path
 
 from .act.executor import Executor
 from .capture.ring import FrameRing
 from .commands import Command, parse_line
+from .mcp_client import MCP_TOOL, McpHub
 from .safety import KillSwitch
 from .safety.terminal import ask_line
 from .server.session import HEADER, Session
@@ -55,6 +57,9 @@ CANNOT = "- You cannot start programs or draw here."
 SANDBOX = """- This computer is a throwaway sandbox made for you. You have full permission: run commands, install and start programs, change settings, create and delete files. Nothing you do here waits for a yes. Do what the user asks instead of explaining how they could do it, and never say you lack permission or access: try it first.
 - run("command") runs a shell command and returns its output. Use it for questions about this computer (installed programs, files, disk space), for settings (the volume: pactl set-sink-volume @DEFAULT_SINK@ +20%) and to install software (sudo -n apt-get install -y NAME). Tell the user the answer in a few words, not the raw output.
 - To start a program, run it with & and a pause, for example run("kolourpaint & sleep 5"), then look whether its window is there. KolourPaint is the paint program, mousepad the text editor, chromium the browser, thunar the file manager, xfce4-terminal a new terminal.
+- A command that takes longer goes on in the background and you get a note when it ends: tell the user, keep talking, and go on with the job when the note comes.
+- mcp connects you to MCP servers, and you do have this: never say MCP is not supported. Most servers start with uvx NAME (Python) or npx -y NAME (Node). Some programs also need an add-on inside them: look up the server's own setup page with run("curl ...") and follow it yourself, step by step. Then mcp op connect, and op call for the work. Servers stay known for the next conversation; op list shows what is connected.
+- Work on a job until it is really done: check each step's output, fix what failed, and go on without asking. Programs installed in the home folder stay when this computer is rebuilt, apt packages may not.
 - If the user wants to watch commands in a terminal, start xfce4-terminal and type into that new window, not into your own.
 - The draw tool only marks places on the screen. To draw a picture in the paint program: start it as above, and only when its window is open use task with op "delegate". Tell the planner: the program is already open, do not start it; draw PICTURE with the pen on the white canvas, large, filling the canvas, with 40 to 80 drag lines, one body part after the other (say which parts and where each one goes). The planner draws while you keep talking."""
 KEYBOARD = {"type", "press", "hold"}
@@ -62,7 +67,8 @@ OWN_TERMINAL = (
     "Freefall's own terminal has the focus, nothing was typed. Click inside the window it should go to first; "
     "if that window is not on the screen, do not retry: tell the user"
 )
-RUN_S = 60  # a command still going after this is left running, with what it printed so far
+RUN_S = 15  # a command still going after this goes on in the background
+SANDBOX_TURNS = 40  # steps of a delegated job; a drawing needs more than the default 10
 CONFIRM_S = 55  # the brain stops waiting after 60 s
 
 
@@ -251,55 +257,83 @@ def sandbox_notes() -> str:
 class Runner:
     """The `run` tool of --sandbox: shell commands, as the user, unasked."""
 
-    def __init__(self, out=print, timeout: float = RUN_S):
+    def __init__(self, out=print, timeout: float = RUN_S, notify=None):
         self.out = out
         self.timeout = timeout
+        self.notify = notify  # told when a command that took longer has ended
         self.going: set[subprocess.Popen] = set()
+        self._watchers: set[asyncio.Task] = set()
 
     async def __call__(self, command: str) -> dict:
         self.out(f"  [runs] {command[:300]}")
         # Model keys stay out of what the command can print by accident.
         env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
         # A file, not a pipe: a program started with & keeps it open.
-        with tempfile.TemporaryFile() as log:
-            p = subprocess.Popen(
-                ["/bin/bash", "-c", command],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                env=env,
-                cwd=os.path.expanduser("~"),
-                start_new_session=True,
-            )
-            self.going.add(p)
-            end = asyncio.get_running_loop().time() + self.timeout
-            try:
-                while p.poll() is None and asyncio.get_running_loop().time() < end:
-                    await asyncio.sleep(0.05)
-            except asyncio.CancelledError:
-                self.stop()
-                raise
-            if p.returncode is not None:
-                self.going.discard(p)
-                await asyncio.sleep(0.3)  # what a program started with & says first
-            size = os.fstat(log.fileno()).st_size
-            text = os.pread(log.fileno(), 6000, max(0, size - 6000)).decode("utf-8", "replace").strip()
+        log = tempfile.TemporaryFile()
+        p = subprocess.Popen(
+            ["/bin/bash", "-c", command],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env=env,
+            cwd=os.path.expanduser("~"),
+            start_new_session=True,
+        )
+        self.going.add(p)
+        end = asyncio.get_running_loop().time() + self.timeout
+        try:
+            while p.poll() is None and asyncio.get_running_loop().time() < end:
+                await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            self._watch(p, log, command)  # the user spoke meanwhile: an install goes on
+            raise
         if p.returncode is None:
-            return {"ok": True, "still_running": True, "output": text}
+            self._watch(p, log, command)
+            note = "it goes on in the background; you get a note when it ends. Do not start it again."
+            return {"ok": True, "still_running": True, "note": note, "output": self._tail(log)}
+        self.going.discard(p)
+        await asyncio.sleep(0.3)  # what a program started with & says first
+        return self._result(p, log)
+
+    @staticmethod
+    def _tail(log) -> str:
+        size = os.fstat(log.fileno()).st_size
+        return os.pread(log.fileno(), 6000, max(0, size - 6000)).decode("utf-8", "replace").strip()
+
+    def _result(self, p, log) -> dict:
+        text = self._tail(log)
+        log.close()
         if p.returncode:
             self.out(f"  [failed] exit {p.returncode}: {text[-300:]}")
             return {"ok": False, "error": f"exit code {p.returncode}", "output": text}
         return {"ok": True, "output": text or "(no output)"}
 
+    def _watch(self, p, log, command: str) -> None:
+        async def wait() -> None:
+            while p.poll() is None:
+                await asyncio.sleep(0.2)
+            if p not in self.going:
+                return  # stopped by the user
+            self.going.discard(p)
+            result = self._result(p, log)
+            state = "finished" if result["ok"] else f"failed ({result['error']})"
+            self.out(f"  [{state}] {command[:200]}")
+            if self.notify is not None:
+                await self.notify(f"[Freefall note] {command[:200]!r} {state}. Last output: {result['output'][-500:]}")
+
+        t = asyncio.create_task(wait())
+        self._watchers.add(t)
+        t.add_done_callback(self._watchers.discard)
+
     def stop(self) -> None:
         """End commands that have not finished; started programs stay open."""
-        for p in self.going:
+        going, self.going = self.going, set()
+        for p in going:
             if p.poll() is None:
                 try:
                     os.killpg(p.pid, signal.SIGTERM)
-                except ProcessLookupError:
+                except OSError:
                     pass
-        self.going.clear()
 
 
 async def always_yes(_summary: str) -> bool:
@@ -408,11 +442,19 @@ async def talk(
     if cfg.grounder:
         session.live_reader = make_reader(cfg.grounder, cfg)
 
-    runner = None
+    runner = hub = None
     if sandbox:
         session.live_notes = sandbox_notes()
         if live:
-            runner = session.live_runner = Runner(out)
+            cfg.max_turns = cfg.max_turns or SANDBOX_TURNS
+
+            async def note(text: str) -> None:
+                if session.live is not None:
+                    await session.live.backend.send_text(text)
+
+            runner = session.live_runner = Runner(out, notify=note)
+            hub = McpHub(Path.home() / ".config" / "freefall" / "mcp.json", out)
+            session.live_tools = {"mcp": (MCP_TOOL, hub)}
 
     def stop(why: str) -> None:
         loop.call_soon_threadsafe(client.end, why)
@@ -451,6 +493,10 @@ async def talk(
             }
         )
         capturer.start()
+        if hub is not None:
+            saved = asyncio.create_task(hub.start_saved())
+            client._jobs.add(saved)
+            saved.add_done_callback(client._jobs.discard)
         jobs = [asyncio.create_task(client.pump()), asyncio.create_task(client.act())]
         for job in jobs:
             job.add_done_callback(
@@ -505,6 +551,8 @@ async def talk(
         for job in (*jobs, *client._jobs):
             job.cancel()
         await asyncio.gather(*jobs, *client._jobs, return_exceptions=True)
+        if hub is not None:
+            await hub.close()
         await session.close()
         await aclose_all()
     out(f"ended: {client.why}")
