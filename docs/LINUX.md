@@ -19,8 +19,9 @@ OpenAI model that gets the screenshot too if an OpenAI key is in the environment
 Install the speech model first: `freefall speech-model install whisper:small`.
 (`parakeet:v3` cannot be downloaded at the moment, upstream issue #1720.)
 
-Before typing text it asks in its terminal, because it cannot read which field
-has the focus. Answer `y` there; it then goes back to the app by itself.
+It cannot read which field has the focus, so it asks in its terminal before text
+with a space or line break in it, and before Return or Space. A single word goes
+in without asking. Answer `y` there; it then goes back to the app by itself.
 
 ## Stop
 
