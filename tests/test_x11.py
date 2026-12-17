@@ -153,7 +153,8 @@ def test_click_lands_where_it_was_aimed(x11, window):
 
 @needs_x
 def test_scroll_down_is_button_5(x11, window):
-    assert run(x11, "scroll 640 300 0 80").error is None
+    # 240 px: two wheel notches of 120 px, each a press and a release.
+    assert run(x11, "scroll 640 300 0 240").error is None
     assert until(lambda: len(window.read().buttons) >= 4)
     assert [b[3] for b in window.buttons] == [5] * 4
 

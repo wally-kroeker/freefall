@@ -142,3 +142,29 @@ def test_failed_tool_calls_are_shown_once():
     n = show_failures(trace, 0, lines.append)
     assert show_failures(trace, n, lines.append) == 3
     assert len(lines) == 1 and "could not find it" in lines[0]
+
+
+def test_the_read_tool_is_offered_only_with_a_reader(monkeypatch, tmp_path):
+    from freefall.live import LiveAgent, Resolver
+    from freefall.live.fake import FakeLiveBackend
+
+    async def run(reader):
+        c, _ = client(monkeypatch, tmp_path)
+        c.session.live_reader = reader
+        c.session.ring.push(frame())
+        backend = FakeLiveBackend()
+        agent = LiveAgent(c.session, backend, Resolver(None, None, c.session.ring.newest), None)
+        await agent.start()
+        try:
+            return backend.tools, await agent.tool_read("what is first?")
+        finally:
+            await agent.close()
+            await c.session.close()
+
+    async def reader(question, f):
+        return f"{question} {f.width}"
+
+    tools, result = asyncio.run(run(reader))
+    assert "read" in tools and result == {"ok": True, "text": "what is first? 640"}
+    tools, result = asyncio.run(run(None))
+    assert "read" not in tools and result["ok"] is False

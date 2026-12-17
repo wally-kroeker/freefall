@@ -119,6 +119,15 @@ TOOLS = [
     ),
 ]
 
+# Offered only when the session has a `live_reader`: Live models get the screen
+# in low resolution, too coarse to read running text from.
+READ_TOOL = ToolSpec(
+    "read",
+    "Read the current screen sharply and answer a question about its text, e.g. 'List the article headings in order "
+    "with one sentence each'. Your own view is too coarse to read small text: use this for every title, name, number or sentence.",
+    {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]},
+)
+
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # Lines whose @"target" / @tN become coordinates: pointer actions, and
@@ -316,8 +325,10 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
+        self.reader = getattr(self.s, "live_reader", None)
+        tools = [*TOOLS, READ_TOOL] if self.reader else TOOLS
         notes = getattr(self.s, "live_notes", "")  # what this client adds about itself
-        await self.backend.connect(f"{LIVE_PROMPT}\n\n{notes}" if notes else LIVE_PROMPT, TOOLS)
+        await self.backend.connect(f"{LIVE_PROMPT}\n\n{notes}" if notes else LIVE_PROMPT, tools)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -565,6 +576,7 @@ class LiveAgent:
             "act": self.tool_act,
             "find": self.tool_find,
             "check": self.tool_check,
+            "read": self.tool_read,
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
@@ -742,6 +754,22 @@ class LiveAgent:
                 self.denials += 1
         failed = any(o.startswith("busy") or "denied" in o or "error" in o or "not drawn" in o for o in out)
         return {"ok": not failed, "done": out}
+
+    async def _settled_frame(self) -> Frame | None:
+        """The newest frame, taken after the last action."""
+        if self.last_act_t is not None:
+            await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
+        return self.s.ring.newest()
+
+    async def tool_read(self, question: str = "") -> dict:
+        if self.reader is None:
+            return {"ok": False, "error": "unknown tool read"}
+        frame = await self._settled_frame()
+        if frame is None or self.frame_held(frame):
+            return {"ok": False, "error": "no screen frame"}
+        async with asyncio.timeout(25):
+            text = await self.reader(question or "What does the screen say?", frame)
+        return {"ok": True, "text": text} if text else {"ok": False, "error": "no answer"}
 
     async def tool_check(self, question: str = "") -> dict:
         if self.last_act_t is not None:

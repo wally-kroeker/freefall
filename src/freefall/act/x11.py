@@ -21,6 +21,9 @@ from .own import OWN
 KEY_GAP_S = 0.006
 BUTTONS = {"left": 1, "middle": 2, "right": 3}
 WHEEL_UP, WHEEL_DOWN, WHEEL_LEFT, WHEEL_RIGHT = 4, 5, 6, 7
+# An OSEvent scroll line stands for 40 px (events.SCROLL_PX_PER_LINE); one wheel
+# notch moves a page in Chromium by 120 px (measured 2026-12-17).
+LINES_PER_NOTCH = 3
 SHIFT = 0xFFE1
 ESCAPE = 0xFF1B
 RETURN, TAB, KP_ENTER = 0xFF0D, 0xFF09, 0xFF8D
@@ -139,7 +142,7 @@ class X11Backend:
             elif e.kind == "scroll":
                 # OSEvent: vertical negative = down, horizontal positive = left.
                 for n, plus, minus in ((e.dy, WHEEL_UP, WHEEL_DOWN), (e.dx, WHEEL_LEFT, WHEEL_RIGHT)):
-                    for _ in range(abs(n)):
+                    for _ in range(max(1, round(abs(n) / LINES_PER_NOTCH)) if n else 0):
                         self._button(plus if n > 0 else minus, True)
                         self._button(plus if n > 0 else minus, False)
         elif e.kind in {"key_down", "key_up"}:
