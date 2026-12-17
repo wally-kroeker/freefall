@@ -13,9 +13,9 @@ def live_backend():
 
         return WindowsBackend()
     if sys.platform == "linux":
-        from .hyprland import HyprlandBackend
+        from .._linux import act
 
-        return HyprlandBackend()
+        return act().Backend()
     from .quartz import QuartzBackend
 
     return QuartzBackend()

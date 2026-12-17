@@ -72,11 +72,11 @@ class UserInputMonitor:
             return
         if sys.platform == "linux":
             try:
-                from .hyprland import run_monitor
+                from .._linux import act
 
-                run_monitor(self)
+                act().run_monitor(self)
             except Exception as exc:
-                self.error = f"Hyprland input monitor failed: {exc}"
+                self.error = f"Linux input monitor failed: {exc}"
                 if self._ready.is_set():
                     self.killswitch.trigger(self.error)
                 self._ready.set()
@@ -150,9 +150,9 @@ class UserInputMonitor:
             stop_hook(self)
             return
         if sys.platform == "linux":
-            from .hyprland import stop_monitor
+            from .._linux import act
 
-            stop_monitor(self)
+            act().stop_monitor(self)
             return
         if self._loop is not None:
             import Quartz as Q

@@ -14,7 +14,7 @@ import pytest
 
 from freefall import _hypr
 from freefall.act import hyprland as hy
-from freefall.act import interrupt
+from freefall.act import interrupt, own
 from freefall.act.events import HeldState, OSEvent, plan_events
 from freefall.act.executor import Executor
 from freefall.act.keys import KEY_CODES
@@ -111,7 +111,7 @@ def desktop(monkeypatch, tmp_path_factory):
     with tempfile.TemporaryDirectory(prefix="ffh") as d:
         monkeypatch.setenv("XDG_RUNTIME_DIR", d)
         monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "sig")
-        monkeypatch.setattr(hy, "OWN", hy._Own())
+        monkeypatch.setattr(hy, "OWN", own.Own())
         monkeypatch.setattr(interrupt, "sys", SimpleNamespace(platform="linux"))
         fake = FakeHyprland(Path(d))
         yield fake
@@ -149,7 +149,7 @@ def test_escape_twice_stops_and_the_bind_is_removed_after(desktop, monitor):
 
 def test_the_agents_own_escapes_never_stop_it_but_the_users_still_do(desktop, monitor):
     for _ in range(2):
-        hy.OWN.escape()
+        hy.OWN.press("escape")
         desktop.event(f"custom>>{hy.ESC_EVENT}")
         time.sleep(0.05)
     time.sleep(0.15)

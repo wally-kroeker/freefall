@@ -150,10 +150,10 @@ def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = No
     if sys.platform == "linux" and prefer == "auto":
         if exclude_bundle_ids:
             raise CaptureError("--exclude-app requires macOS. Linux captures the entire selected display.")
-        from .hyprland import GrimBackend
+        from .._linux import capture
 
         try:
-            return GrimBackend()
+            return capture().make_backend()
         except RuntimeError as exc:
             raise CaptureError(str(exc)) from None
     if prefer in ("auto", "sck", "screencapturekit"):

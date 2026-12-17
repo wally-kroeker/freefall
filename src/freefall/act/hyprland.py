@@ -23,10 +23,10 @@ import select
 import struct
 import threading
 import time
-from collections import deque
 
 from .. import _hypr
 from .events import OSEvent
+from .own import OWN
 
 # linux/uinput.h and linux/input-event-codes.h
 UI_SET_EVBIT = 0x40045564
@@ -122,46 +122,6 @@ class _Device:
         os.write(self.fd, event.pack(0, 0, kind, code, value) + event.pack(0, 0, EV_SYN, 0, 0))
 
 
-class _Own:
-    """What the agent itself just did, so the monitor does not take it for
-    the user: an event socket and a cursor position carry no sender."""
-
-    ESC_S = 0.5
-    MOVE_S = 1.0
-    NEAR_PX = 3.0
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._escapes: deque[float] = deque(maxlen=16)
-        self._moves: deque[tuple[float, float, float]] = deque(maxlen=128)
-
-    def escape(self) -> None:
-        with self._lock:
-            self._escapes.append(time.monotonic())
-
-    def move(self, x: float, y: float) -> None:
-        with self._lock:
-            self._moves.append((time.monotonic(), x, y))
-
-    def took_escape(self, now: float) -> bool:
-        """One agent Escape explains one Escape event."""
-        with self._lock:
-            while self._escapes:
-                if now - self._escapes.popleft() <= self.ESC_S:
-                    return True
-        return False
-
-    def moved_to(self, x: float, y: float, now: float) -> bool:
-        with self._lock:
-            return any(
-                now - t <= self.MOVE_S and abs(x - mx) <= self.NEAR_PX and abs(y - my) <= self.NEAR_PX
-                for t, mx, my in self._moves
-            )
-
-
-OWN = _Own()
-
-
 class HyprlandBackend:
     name = "hyprland-uinput"
     max_type_chars = 1_000  # keeps one line short enough to stop between lines
@@ -182,7 +142,7 @@ class HyprlandBackend:
         """Why a whole line is refused, checked before its first event."""
         for e in events:
             if e.kind == "key_down" and e.key in SUPER:
-                return "the Super key is refused on Hyprland: it runs the desktop's own shortcuts. Nothing was pressed."
+                return "the Super key is refused on Hyprland: it runs the desktop's own shortcuts. Nothing was pressed. If the app you need is not on screen, ask the user to open it."
             if e.kind == "key_down" and e.key not in KEYS:
                 return f"no {e.key!r} key on Linux. Nothing was pressed."
             if e.kind == "unicode":
@@ -227,7 +187,7 @@ class HyprlandBackend:
             if e.key in SUPER or e.key not in KEYS:
                 raise ValueError(f"unavailable key on Hyprland: {e.key!r}")
             if e.key == "escape" and e.kind == "key_down":
-                OWN.escape()
+                OWN.press("escape")
             self._keyboard.emit(EV_KEY, KEYS[e.key], 1 if e.kind == "key_down" else 0)
             time.sleep(KEY_GAP_S)
         elif e.kind == "unicode":
@@ -279,7 +239,7 @@ def run_monitor(monitor) -> None:
                 now = time.monotonic()
                 for line in lines:
                     if line.startswith(b"custom>>") and ESC_EVENT.encode() in line:
-                        monitor.handle("key_down", ESC_KEYCODE, OWN.took_escape(now), now)
+                        monitor.handle("key_down", ESC_KEYCODE, OWN.took_press("escape", now), now)
                     elif line.startswith(b"configreloaded") and not _bound():
                         _hypr.run(BIND)  # a config reload drops runtime binds
                         if not _bound():
@@ -338,3 +298,6 @@ class HyprFrontApp:
     def app_name(self, pid: int) -> str | None:
         name = "".join(ch for ch in self.bundle_id(pid) or "" if ch.isprintable())[:60].strip()
         return name or None
+
+
+Backend, FrontApp = HyprlandBackend, HyprFrontApp

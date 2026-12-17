@@ -53,9 +53,9 @@ def list_displays() -> list[DisplayGeometry]:
 
         return _win_list()
     if sys.platform == "linux":
-        from .hyprland import list_displays as _hypr_list
+        from .._linux import capture
 
-        return _hypr_list()
+        return capture().list_displays()
     return _list_displays_quartz()
 
 
@@ -65,9 +65,9 @@ def cursor_position() -> tuple[float, float]:
 
         return _win_cursor()
     if sys.platform == "linux":
-        from .hyprland import cursor_position as _hypr_cursor
+        from .._linux import capture
 
-        return _hypr_cursor()
+        return capture().cursor_position()
     return _cursor_position_quartz()
 
 

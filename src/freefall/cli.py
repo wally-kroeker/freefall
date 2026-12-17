@@ -271,18 +271,18 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
 def _perm_checks_linux() -> list[tuple[str, str, str]]:
     import shutil
 
-    from . import _hypr
+    from . import _linux
 
     try:
-        _hypr.cursor()
-        hypr = "ok"
-    except _hypr.HyprError:
-        hypr = "MISSING"
-    return [
-        ("Hyprland", hypr, "displays, pointer, Esc x2 (run inside the Hyprland session)"),
-        ("grim", "ok" if shutil.which("grim") else "MISSING", "capture"),
-        ("/dev/uinput", "ok" if os.access("/dev/uinput", os.W_OK) else "MISSING", "--live injection"),
-    ]
+        desktop = _linux.desktop()
+        _linux.capture().cursor_position()
+    except Exception as exc:
+        return [("Desktop", "MISSING", str(exc))]
+    rows = [("Desktop", "ok", desktop)]
+    if desktop == "hyprland":
+        rows.append(("grim", "ok" if shutil.which("grim") else "MISSING", "capture"))
+        rows.append(("/dev/uinput", "ok" if os.access("/dev/uinput", os.W_OK) else "MISSING", "--live injection"))
+    return rows
 
 
 def _perm_checks() -> list[tuple[str, str, str]]:
@@ -1064,7 +1064,7 @@ async def _run_async(args, cfg: Config) -> int:
                     ""
                     if not live
                     else "; moving the mouse pauses the agent (other keys do not)"
-                    if sys.platform == "linux"
+                    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and sys.platform == "linux"
                     else "; your input pauses the agent"
                 )
             )

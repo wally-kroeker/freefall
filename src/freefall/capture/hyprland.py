@@ -68,3 +68,6 @@ class GrimBackend:
         if done.returncode != 0 or not done.stdout:
             raise RuntimeError(f"grim failed: {done.stderr.decode('utf-8', 'replace').strip()[:200]}")
         return downscale(Image.open(io.BytesIO(done.stdout)).convert("RGB"), max_edge)
+
+
+make_backend = GrimBackend
