@@ -277,6 +277,16 @@ def raise_own_terminal() -> bool:
     return True
 
 
+def own_terminal_in_front() -> bool:
+    """True when the window with the focus is the terminal Freefall runs in."""
+    try:
+        window = int(os.environ.get("WINDOWID", ""))
+        with _x11.Connection() as c:
+            return c.longs(c.root, "_NET_ACTIVE_WINDOW")[:1] == [window]
+    except (ValueError, _x11.XError):
+        return False
+
+
 class X11FrontApp:
     """focus.FrontApp through the window manager's EWMH properties: after a
     confirmation in the terminal, keys go back to the app, not the terminal."""

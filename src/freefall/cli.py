@@ -1,4 +1,4 @@
-"""freefall run | doctor | replay | bench | serve | mcp | update"""
+"""freefall run | talk | doctor | replay | bench | serve | mcp | update"""
 
 from __future__ import annotations
 
@@ -1259,6 +1259,49 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         raise
 
 
+def _confirm_live() -> bool:
+    """Ask for the typed `live` before anything may click or type."""
+    print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
+    from .safety.terminal import ask_line
+
+    try:
+        answer = ask_line("Type 'live' to continue: ")
+    except EOFError:
+        print("aborted: no terminal to type the confirmation in; use --yes-live to skip it")
+        return False
+    except Exception as exc:  # the flush failed: never read keys typed earlier
+        print(f"aborted: could not clear the keys typed before the prompt ({exc})")
+        return False
+    if answer.strip() != "live":
+        print("aborted")
+        return False
+    return True
+
+
+def cmd_talk(args) -> int:
+    cfg = _config_from_args(args)
+    if args.live:
+        cfg.dry_run = False
+    from .live import DEFAULT_LIVE
+    from .safety.acting import AgentActing
+    from .talk import talk
+
+    spec = args.live_provider or cfg.live_provider or DEFAULT_LIVE
+    print(f"Your microphone and this screen go to {spec} until you end the conversation.")
+    if args.live and not args.yes_live and not _confirm_live():
+        return 2
+    try:
+        return asyncio.run(
+            talk(cfg, live=args.live, live_provider=args.live_provider, speak=not args.silent, minutes=args.minutes)
+        )
+    except KeyboardInterrupt:
+        print("\nended (Ctrl+C); held keys released")
+        return 130
+    except AgentActing as exc:
+        print(exc)
+        return 2
+
+
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
     # A blank path is falsy below and would quietly fall back to the mic or --text.
@@ -1287,21 +1330,8 @@ def cmd_run(args) -> int:
         return 2
     if args.live:
         cfg.dry_run = False
-        if not args.yes_live:
-            print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
-            from .safety.terminal import ask_line
-
-            try:
-                answer = ask_line("Type 'live' to continue: ")
-            except EOFError:
-                print("aborted: no terminal to type the confirmation in; use --yes-live to skip it")
-                return 2
-            except Exception as exc:  # the flush failed: never read keys typed earlier
-                print(f"aborted: could not clear the keys typed before the prompt ({exc})")
-                return 2
-            if answer.strip() != "live":
-                print("aborted")
-                return 2
+        if not args.yes_live and not _confirm_live():
+            return 2
     from .safety.acting import AgentActing
 
     try:
@@ -1525,6 +1555,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
+
+    t = sub.add_parser("talk", help="talk with a Live model that sees the screen, answers aloud and acts")
+    common(t)
+    t.add_argument("--live-provider", help="Live model, e.g. gemini-live:gemini-live-1 (the default)")
+    t.add_argument("--provider", help="planner for long jobs the Live model hands over, vendor:model")
+    t.add_argument("--decider", help="safety check: local | vendor:model")
+    t.add_argument("--live", action="store_true", help="inject real input (without it nothing is clicked or typed)")
+    t.add_argument("--yes-live", action="store_true", help="skip the interactive live-mode confirmation")
+    t.add_argument("--silent", action="store_true", help="show the answers as text only")
+    t.add_argument("--minutes", type=float, default=15, help="end the conversation after this long (default: 15)")
+    t.set_defaults(func=cmd_talk)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
     common(d)

@@ -1,0 +1,126 @@
+"""`freefall talk`: the client's end of a Live session, without sound or a real screen."""
+
+from __future__ import annotations
+
+import asyncio
+from io import BytesIO
+
+from PIL import Image
+
+from brain_host import as_brain_host
+from freefall.act.executor import Executor
+from freefall.clock import SessionClock
+from freefall.config import load_config
+from freefall.safety import KillSwitch
+from freefall.talk import Client, Speaker
+from freefall.types import DisplayGeometry, Frame
+
+
+class Recorder:
+    name = "recorder"
+
+    def __init__(self):
+        self.events = []
+
+    def post(self, ev):
+        self.events.append(ev)
+
+
+def frame(t: float = 0.0, w: int = 640, h: int = 400) -> Frame:
+    buf = BytesIO()
+    Image.new("RGB", (w, h), (200, 200, 200)).save(buf, "JPEG")
+    return Frame(buf.getvalue(), w, h, t, display=DisplayGeometry(0, 0.0, 0.0, 1280.0, 800.0, 2.0))
+
+
+def client(monkeypatch, tmp_path, *, answer: bool = True, live: bool = True):
+    monkeypatch.chdir(tmp_path)
+    as_brain_host(monkeypatch, "linux")
+    cfg = load_config(None, {"provider": "fake:", "decider": "local"})
+    lines: list[str] = []
+
+    async def confirm(summary):
+        lines.append(f"asked: {summary}")
+        return answer
+
+    ex = Executor(Recorder(), SessionClock(), KillSwitch(), live=live)
+    c = Client(cfg, ex, live=live, confirm=confirm, out=lines.append)
+    ex.clock = c.session.clock
+    return c, lines
+
+
+async def act(c: Client, lines, mode: str = "drive"):
+    await c.session.create(
+        {
+            "modes": ["dry-run", mode],
+            "mode": mode,
+            "drive_consent": mode == "drive",
+            "displays": [{"id": 0}],
+            "platform": "linux",
+        }
+    )
+    jobs = [asyncio.create_task(c.pump()), asyncio.create_task(c.act())]
+    try:
+        c.add_frame(frame())
+        await asyncio.sleep(0.05)
+        newer = asyncio.get_running_loop().call_later(0.1, lambda: c.add_frame(frame(c.session.clock.now())))
+        async with asyncio.timeout(10):
+            out = await c.session.live_act(lines)
+        newer.cancel()
+        return out
+    finally:
+        for j in jobs:
+            j.cancel()
+        await c.session.close()
+
+
+def test_a_click_reaches_the_input_backend_in_screen_points(monkeypatch, tmp_path):
+    c, lines = client(monkeypatch, tmp_path)
+    out = asyncio.run(act(c, ["click 100 50"]))
+    assert out[-1].endswith("(ok)"), (out, lines)
+    down = [e for e in c.executor.backend.events if e.kind == "mouse_down"]
+    assert [(e.x, e.y) for e in down] == [(201.0, 101.0)]
+
+
+def test_text_is_typed_only_after_a_yes(monkeypatch, tmp_path):
+    for answer in (True, False):
+        c, lines = client(monkeypatch, tmp_path, answer=answer)
+        out = asyncio.run(act(c, ['type "hello there"']))
+        typed = [e for e in c.executor.backend.events if e.kind == "unicode"]
+        assert any(line.startswith("asked: ") for line in lines)
+        assert bool(typed) is answer, (out, lines)
+
+
+def test_a_dry_run_client_refuses_a_drive_command(monkeypatch, tmp_path):
+    c, _ = client(monkeypatch, tmp_path, live=False)
+    c.add_frame(frame())
+    error = asyncio.run(c._run({"cmd_id": "c_1", "line": "click 1 1", "frame_seq": 1, "mode": "drive"}))
+    assert error == "this conversation is a dry run"
+
+
+def test_the_voice_is_played_in_order_and_dropped_when_interrupted():
+    s = Speaker()
+    s.add(b"abcd")
+    assert s.take(2) == b"ab"
+    assert s.take(4) == b"cd\0\0"
+    s.add(b"late")
+    s.drop()
+    assert s.take(2) == b"\0\0"
+
+
+def test_a_closed_conversation_ends_the_command(monkeypatch, tmp_path):
+    async def run():
+        c, _ = client(monkeypatch, tmp_path)
+        await c.session.emit("live.state", on=False, provider="x", error="no key")
+        return c.ended.is_set(), c.why
+
+    assert asyncio.run(run()) == (True, "no key")
+
+
+def test_keys_never_go_to_its_own_terminal(monkeypatch, tmp_path):
+    for line in ('type "hello there"', "press enter", 'type "word"'):
+        c, lines = client(monkeypatch, tmp_path)
+        c.own_front = lambda: True
+        out = asyncio.run(act(c, [line]))
+        assert c.executor.backend.events == []
+        assert not any(text.startswith("asked: ") for text in lines)
+        assert "own terminal" in out[-1], out

@@ -41,3 +41,16 @@ Moving the mouse or pressing a key interrupts what it is doing.
 - One request per run. No accessibility tree, no Live conversation mode, no
   push-to-talk key, no spoken replies, no on-screen drawing.
 - Text the keyboard layout cannot type is refused.
+
+## Talking with it
+
+`freefall talk --live` holds a spoken conversation through a Live model (default
+`gemini-live:gemini-live-1`, key `GEMINI_API_KEY`): it hears the microphone, sees
+the screen, answers aloud and acts. Without `--live` nothing is clicked or typed.
+The microphone and the screen go to that model for as long as it runs, so it ends
+by itself after 15 minutes (`--minutes N`). Esc twice or Ctrl+C ends it earlier.
+Name `--provider` too: long jobs are handed to that planner.
+
+Questions before typing are still answered in the terminal with `y`. Keys never go
+to Freefall's own terminal: the app to type into has to be on the screen.
+It cannot open programs or draw on the screen here.

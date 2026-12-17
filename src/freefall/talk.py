@@ -1,0 +1,374 @@
+"""`freefall talk`: the talking mode (Live) from a terminal, without the app.
+
+You speak, the Live model hears you and sees the screen as it is, answers with
+its own voice and acts. The app's client does this on macOS; here one process
+holds both ends: the brain's `Session` and a small client with the microphone,
+the speaker, the screen and the input backend of `freefall run`.
+
+The session is the same one the app uses, so the safety gate, the modes and
+the confirmations are too. Confirmations are asked in this terminal. Esc twice
+or Ctrl+C ends the conversation; so does the time limit, because the
+microphone and the screen go to the Live model for as long as it runs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import threading
+from collections import OrderedDict
+
+from .act.executor import Executor
+from .capture.ring import FrameRing
+from .commands import Command, parse_line
+from .safety import KillSwitch
+from .safety.terminal import ask_line
+from .server.session import HEADER, Session
+
+RATE = 24_000  # PCM16 mono, both ways (server/session.py)
+MIC_BLOCK = RATE // 25  # 40 ms
+FRAMES_KEPT = 32
+KEYBOARD = {"type", "press", "hold"}
+OWN_TERMINAL = (
+    "Freefall's own terminal has the focus, nothing was typed. Click inside the window it should go to first; "
+    "if that window is not on the screen, do not retry: tell the user"
+)
+CONFIRM_S = 55  # the brain stops waiting after 60 s
+
+
+class Speaker:
+    """The agent's voice, played as it arrives. `drop` empties it at once when
+    the user talks over it."""
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+
+    def add(self, pcm: bytes) -> None:
+        with self._lock:
+            self._buf.extend(pcm)
+
+    def drop(self) -> None:
+        with self._lock:
+            self._buf.clear()
+
+    def take(self, n: int) -> bytes:
+        """The next `n` bytes, filled up with silence."""
+        with self._lock:
+            out = bytes(self._buf[:n])
+            del self._buf[:n]
+        return out + bytes(n - len(out))
+
+
+class Client:
+    """The client's end of a Session, in the same process. `Session` writes to
+    it as to a websocket (`send`); what it has to say goes through `inbox`."""
+
+    def __init__(self, cfg, executor: Executor, *, live: bool, confirm, front_app=None, own_front=None, out=print):
+        self.executor = executor
+        self.live = live
+        self.confirm = confirm
+        self.front_app = front_app
+        # Is this terminal in front? Keys would then go to it, not to an app.
+        self.own_front = own_front or (lambda: False)
+        self.refused: set[str] = set()  # command ids not to run, approved or not
+        self.out = out
+        self.speaker = Speaker()
+        self.session = Session(cfg, self)
+        # This process is the user's own terminal: it holds the user's
+        # settings, as the app that starts a brain does (Hub.websocket).
+        self.session.owner = True
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.commands: asyncio.Queue = asyncio.Queue()
+        self.ended = asyncio.Event()
+        self.why = ""
+        self.started = False
+        self.frames: OrderedDict[int, object] = OrderedDict()
+        self.seq = 0
+        self._said: dict[str, str] = {"user": "", "agent": ""}
+        self._jobs: set[asyncio.Task] = set()
+
+    # ------------------------------------------------------------ to the brain
+    def tell(self, kind: str, **data) -> None:
+        self.inbox.put_nowait(json.dumps({"type": kind, "data": data}))
+
+    def add_frame(self, frame) -> None:
+        self.seq += 1
+        self.frames[self.seq] = frame
+        while len(self.frames) > FRAMES_KEPT:
+            self.frames.popitem(last=False)
+        now = self.session.clock.now()
+        self.inbox.put_nowait(HEADER.pack(1, now, self.seq) + frame.jpeg)
+        self.tell("media.frame.meta", seq=self.seq, captured=min(frame.t, now))
+
+    def add_audio(self, pcm: bytes) -> None:
+        self.inbox.put_nowait(HEADER.pack(2, self.session.clock.now(), 0) + pcm)
+
+    def end(self, why: str) -> None:
+        if not self.ended.is_set():
+            self.why = why
+            self.ended.set()
+
+    async def pump(self) -> None:
+        while True:
+            msg = await self.inbox.get()
+            if isinstance(msg, bytes) and msg[0] == 2 and self.session.live is None:
+                continue  # before Live is up, audio would count as push to talk
+            try:
+                await self.session.receive(msg)
+            except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+                self.out(f"! {type(exc).__name__}: {exc}"[:300])
+
+    # ---------------------------------------------------------- from the brain
+    async def send(self, msg) -> None:
+        if isinstance(msg, (bytes, bytearray)):
+            if msg[0] == 3:
+                self.speaker.add(bytes(msg[HEADER.size :]))
+            return
+        event = json.loads(msg)
+        d = event["data"]
+        match event["type"]:
+            case "computer.commands":
+                self.commands.put_nowait(d["cmds"])
+            case "confirm.request":
+                job = asyncio.create_task(self._confirm(d))
+                self._jobs.add(job)
+                job.add_done_callback(self._jobs.discard)
+            case "live.state":
+                if d.get("on"):
+                    self.started = True
+                    self.out(f"connected to {d.get('provider')}. Speak now. Esc twice or Ctrl+C ends it.")
+                else:
+                    self.end(d.get("error") or "the conversation was closed")
+            case "live.activity":
+                if d.get("interrupted"):
+                    self.speaker.drop()
+                    self._flush("agent")
+            case "live.transcript":
+                self._transcript(d["role"], d["text"], d["final"])
+            case "say":
+                self.out(f"  [shows] {d['text']}")
+            case "error":
+                self.out(f"! {d.get('message')}")
+
+    def _transcript(self, role: str, text: str, final: bool) -> None:
+        other = "agent" if role == "user" else "user"
+        self._flush(other)
+        self._said[role] = text
+        if final:
+            self._flush(role)
+
+    def _flush(self, role: str) -> None:
+        text, self._said[role] = self._said[role].strip(), ""
+        if text:
+            self.out(f"{'You' if role == 'user' else 'Freefall'}: {text}")
+
+    async def _confirm(self, d) -> None:
+        if d["summary"].split(" ", 1)[0] in KEYBOARD and self.own_front():
+            # No point in asking: _run refuses it and the model hears why.
+            self.refused.add(d["cmd_id"])
+            self.tell("confirm.reply", confirm_id=d["confirm_id"], approved=True)
+            return
+        front = self.front_app.front_pid() if self.front_app else None
+        ok = await self.confirm(d["summary"])
+        if ok and front is not None:
+            from .act.focus import bring_to_front
+
+            # The answer was typed here: the app gets the focus back first.
+            if await asyncio.to_thread(bring_to_front, self.front_app, front) is None:
+                self.out("  could not bring the app back to the front, so this was not done")
+                ok = False
+        self.tell("confirm.reply", confirm_id=d["confirm_id"], approved=ok)
+
+    async def act(self) -> None:
+        """Run the brain's commands in order and acknowledge each one."""
+        while True:
+            for item in await self.commands.get():
+                error = await self._run(item)
+                result = {"cmd_id": item["cmd_id"], "ok": error is None, "at": self.session.clock.now()}
+                if error is not None:
+                    result["error"] = error
+                self.tell("client.state", held=list(self.executor.held.keys))
+                self.tell("computer.command.results", results=[result])
+
+    async def _run(self, item) -> str | None:
+        line = item["line"]
+        frame = self.frames.get(item.get("frame_seq"))
+        if frame is None:
+            return "stale_target"
+        if item.get("mode") == "drive" and not self.live:
+            return "this conversation is a dry run"
+        cmd = parse_line(line, width=frame.width, height=frame.height)
+        if not isinstance(cmd, Command):
+            return "bad_command"
+        if item["cmd_id"] in self.refused or (self.live and cmd.verb in KEYBOARD and self.own_front()):
+            self.out(f"  [not done] {line[:160]}: {OWN_TERMINAL}")
+            return OWN_TERMINAL
+        self.out(f"  [{'does' if self.live else 'would do'}] {line[:160]}")
+        res = await self.executor.execute(cmd, frame)
+        if res.error:
+            self.out(f"  [failed] {res.error}")
+        return res.error
+
+
+def own_terminal_in_front() -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    from .act.x11 import own_terminal_in_front
+
+    return own_terminal_in_front()
+
+
+async def terminal_yes_no(summary: str) -> bool:
+    if sys.platform.startswith("linux"):
+        from .act.x11 import raise_own_terminal
+
+        raise_own_terminal()
+    try:
+        async with asyncio.timeout(CONFIRM_S):
+            answer = await asyncio.to_thread(ask_line, f"\n[confirm] {summary}. Do it? [y/N] ")
+    except Exception:
+        return False
+    return answer.strip().lower() in {"y", "yes"}
+
+
+class _Frames(FrameRing):
+    """The capturer's ring, handing every kept frame to the client."""
+
+    def __init__(self, size, loop, client):
+        super().__init__(size)
+        self._to = (loop, client)
+
+    def push(self, frame, *, seq=None):
+        loop, client = self._to
+        loop.call_soon_threadsafe(client.add_frame, frame)
+        return super().push(frame, seq=seq)
+
+
+async def talk(cfg, *, live: bool, live_provider: str | None, speak: bool, minutes: float, out=print) -> int:
+    try:
+        import sounddevice as sd
+    except (ImportError, OSError) as exc:
+        out(f"talking needs the voice extra: pip install 'freefall[voice]' ({exc})")
+        return 2
+    from .act.backend import make_input_backend
+    from .act.focus import make_front_app
+    from .act.interrupt import UserInputMonitor
+    from .capture.backends import make_backend
+    from .capture.capturer import Capturer
+    from .capture.displays import pick_display
+    from .capture.gate import ChangeGate
+    from .providers._http import aclose_all
+
+    loop = asyncio.get_running_loop()
+    killswitch = KillSwitch()
+    executor = Executor(make_input_backend(live), None, killswitch, live=live)
+    client = Client(
+        cfg,
+        executor,
+        live=live,
+        confirm=terminal_yes_no,
+        front_app=make_front_app() if live else None,
+        own_front=own_terminal_in_front,
+        out=out,
+    )
+    session = client.session
+    executor.clock = session.clock
+
+    def stop(why: str) -> None:
+        loop.call_soon_threadsafe(client.end, why)
+
+    monitor = UserInputMonitor(killswitch, on_kill=lambda: stop("Esc twice")).start()
+    if monitor.error and live:
+        out(f"not starting: {monitor.error}, so Esc twice could not stop it")
+        monitor.stop()
+        return 2
+    executor.user_event_count = lambda: monitor.user_events
+    capturer = None
+    streams, jobs = [], []
+    agent = None
+    try:
+        display = pick_display(cfg.display)
+        capturer = Capturer(
+            make_backend("auto", cfg.exclude_bundle_ids),
+            display,
+            session.clock,
+            _Frames(cfg.ring_size, loop, client),
+            fps=cfg.fps,
+            max_edge=cfg.max_edge,
+            jpeg_quality=cfg.jpeg_quality,
+            gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
+            on_capture_lost=lambda: (killswitch.trigger("screen capture failed"), stop("screen capture failed")),
+        )
+        mode = "drive" if live else "dry-run"
+        await session.create(
+            {
+                "modes": ["dry-run", mode],
+                "mode": mode,
+                "drive_consent": live,
+                "displays": [{"id": display.display_id}],
+                "platform": {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
+            }
+        )
+        capturer.start()
+        jobs = [asyncio.create_task(client.pump()), asyncio.create_task(client.act())]
+        for job in jobs:
+            job.add_done_callback(
+                lambda t: (
+                    None if t.cancelled() or not t.exception() else client.end(f"internal error: {t.exception()!r}")
+                )
+            )
+
+        def mic(indata, _frames, _time, _status):
+            loop.call_soon_threadsafe(client.add_audio, bytes(indata))
+
+        def play(outdata, _frames, _time, _status):
+            outdata[:] = client.speaker.take(len(outdata))
+
+        pcm = dict(samplerate=RATE, channels=1, dtype="int16")
+        try:
+            streams.append(sd.RawInputStream(blocksize=MIC_BLOCK, callback=mic, **pcm))
+            if speak:
+                streams.append(sd.RawOutputStream(callback=play, **pcm))
+            for s in streams:
+                s.start()
+        except Exception as exc:
+            out(f"no sound: {exc}")
+            return 2
+        client.tell("live.start", speak=speak, **({"provider": live_provider} if live_provider else {}))
+        try:
+            async with asyncio.timeout(minutes * 60):
+                while not client.ended.is_set():
+                    agent = session.live or agent
+                    try:
+                        async with asyncio.timeout(1):
+                            await client.ended.wait()
+                    except TimeoutError:
+                        pass
+        except TimeoutError:
+            client.end(f"the {minutes:g} minute limit")
+    finally:
+        # Let go of keys and buttons first, whatever else fails after.
+        executor.release_all()
+        for s in streams:
+            try:
+                s.close()
+            except Exception:
+                pass
+        if capturer is not None:
+            capturer.stop()
+        monitor.stop()
+        for job in (*jobs, *client._jobs):
+            job.cancel()
+        await asyncio.gather(*jobs, *client._jobs, return_exceptions=True)
+        await session.close()
+        await aclose_all()
+    out(f"ended: {client.why}")
+    if agent is not None:
+        usage = agent.metrics.usage
+        cost = usage.cost(agent.backend.model)
+        out(f"used {usage.total()} tokens" + (f", about ${cost:.3f}" if cost else ""))
+        for error in agent.metrics.errors[-3:]:
+            out(f"  model error: {error}")
+    return 0 if client.started else 1
