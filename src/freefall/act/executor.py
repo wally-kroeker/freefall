@@ -85,6 +85,12 @@ class Executor:
         except Exception as exc:
             res.error = str(exc)
             return res
+        # A backend may refuse a whole line before its first event (Hyprland:
+        # the Super key, text it has no keys for).
+        refuses = getattr(self.backend, "refuses", None)
+        if self.live and refuses is not None and (why := refuses(res.events)):
+            res.error, res.events = why, []
+            return res
         try:
             await self._post_events(res)
         except BaseException:

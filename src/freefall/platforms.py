@@ -15,8 +15,8 @@ PLATFORM_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux"}
 
 
 def local_platform() -> str:
-    """The brain's own OS: Windows when it runs there, else macOS."""
-    return "windows" if sys.platform == "win32" else "macos"
+    """The brain's own OS."""
+    return {"win32": "windows", "linux": "linux"}.get(sys.platform, "macos")
 
 
 def resolve_platform(platform: str | None) -> str:

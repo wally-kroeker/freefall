@@ -268,9 +268,28 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+def _perm_checks_linux() -> list[tuple[str, str, str]]:
+    import shutil
+
+    from . import _hypr
+
+    try:
+        _hypr.cursor()
+        hypr = "ok"
+    except _hypr.HyprError:
+        hypr = "MISSING"
+    return [
+        ("Hyprland", hypr, "displays, pointer, Esc x2 (run inside the Hyprland session)"),
+        ("grim", "ok" if shutil.which("grim") else "MISSING", "capture"),
+        ("/dev/uinput", "ok" if os.access("/dev/uinput", os.W_OK) else "MISSING", "--live injection"),
+    ]
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
         return _perm_checks_windows()
+    if sys.platform == "linux":
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 
@@ -999,7 +1018,7 @@ async def _run_async(args, cfg: Config) -> int:
         killswitch=killswitch,
         printer=out,
         cursor=cursor_position,
-        ax_chain=None if sys.platform == "win32" else element_chain,
+        ax_chain=element_chain if sys.platform == "darwin" else None,
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
@@ -1041,7 +1060,13 @@ async def _run_async(args, cfg: Config) -> int:
         else:
             out(
                 "input tap on: Esc twice within 1 s stops everything"
-                + ("; your input pauses the agent" if live else "")
+                + (
+                    ""
+                    if not live
+                    else "; moving the mouse pauses the agent (other keys do not)"
+                    if sys.platform == "linux"
+                    else "; your input pauses the agent"
+                )
             )
 
     task_text = args.text
@@ -1248,8 +1273,8 @@ def cmd_run(args) -> int:
                 "so it runs in dry-run only. Pick a real model for --live."
             )
             return 2
-        if sys.platform == "win32" and args.no_tap:
-            print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
+        if sys.platform != "darwin" and args.no_tap:
+            print("Live input here requires the Esc and user-input hooks. Remove --no-tap.")
             return 2
     # Before the live confirmation and before capture starts.
     if not (args.voice or args.voice_file or (args.text or "").strip()):

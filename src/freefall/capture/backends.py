@@ -147,6 +147,15 @@ def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = No
             raise CaptureError("sck is macOS-only; use --capture-backend mss on Windows")
         if prefer == "auto":
             prefer = "mss"
+    if sys.platform == "linux" and prefer == "auto":
+        if exclude_bundle_ids:
+            raise CaptureError("--exclude-app requires macOS. Linux captures the entire selected display.")
+        from .hyprland import GrimBackend
+
+        try:
+            return GrimBackend()
+        except RuntimeError as exc:
+            raise CaptureError(str(exc)) from None
     if prefer in ("auto", "sck", "screencapturekit"):
         try:
             return SCKBackend(exclude_bundle_ids)
