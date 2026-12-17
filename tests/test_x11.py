@@ -257,3 +257,38 @@ def test_raise_own_terminal_without_a_usable_window_does_nothing(monkeypatch):
         else:
             monkeypatch.setenv("WINDOWID", value)
         assert x11.raise_own_terminal() is False
+
+
+@needs_x
+@pytest.mark.parametrize("held_s", [0.25, 5.0])
+def test_return_arrives_while_the_user_still_holds_return(x11, window, held_s):
+    """A `y` and Return answer a question; the agent's own Return follows
+    before the finger is off the key. The server drops a press of a key that
+    is already down, so the agent waits for it, or lets go of it itself."""
+    import threading
+
+    user("keydown", "Return")
+    assert until(lambda: "\r" in window.read().text)
+    up = threading.Timer(held_s, user, ("keyup", "Return"))
+    up.start()
+    try:
+        before = window.text.count("\r")
+        t0 = time.monotonic()
+        assert run(x11, "press return").error is None
+        assert time.monotonic() - t0 < 2.5
+        assert until(lambda: window.read().text.count("\r") > before)
+    finally:
+        up.cancel()
+        user("keyup", "Return")
+
+
+@needs_x
+def test_a_key_the_agent_holds_is_left_down(x11, window):
+    backend = x11.X11Backend()
+    from freefall.act.events import OSEvent
+
+    t0 = time.monotonic()
+    for kind, key in (("key_down", "shift"), ("key_down", "a"), ("key_up", "a"), ("key_up", "shift")):
+        backend.post(OSEvent(kind, key=key))
+    assert time.monotonic() - t0 < 0.5
+    assert until(lambda: window.read().text == "A")

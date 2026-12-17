@@ -24,6 +24,7 @@ WHEEL_UP, WHEEL_DOWN, WHEEL_LEFT, WHEEL_RIGHT = 4, 5, 6, 7
 # An OSEvent scroll line stands for 40 px (events.SCROLL_PX_PER_LINE); one wheel
 # notch moves a page in Chromium by 120 px (measured 2026-12-17).
 LINES_PER_NOTCH = 3
+KEYS_UP_S = 1.0  # how long a press waits for the user to let go of the keys
 SHIFT = 0xFFE1
 ESCAPE = 0xFF1B
 RETURN, TAB, KP_ENTER = 0xFF0D, 0xFF09, 0xFF8D
@@ -85,6 +86,8 @@ class X11Backend:
     def __init__(self) -> None:
         self._t = _x11.lib("Xtst")
         self._c = _x11.Connection()
+        self._c.x.XQueryKeymap.argtypes = [C.c_void_p, C.c_char_p]
+        self._down: set[int] = set()  # keycodes this backend holds
         n = C.c_int()
         if not self._t.XTestQueryExtension(self._c.d, *[C.byref(n)] * 4):
             self._c.close()
@@ -113,9 +116,34 @@ class X11Backend:
                     return f"this keyboard layout cannot type {bad!r}. Nothing was typed."
         return None
 
+    def _others_down(self) -> set[int]:
+        """Keycodes that are down and were not pressed by this backend."""
+        keys = C.create_string_buffer(32)
+        self._c.x.XQueryKeymap(self._c.d, keys)
+        return {c for c in range(8, 256) if keys.raw[c >> 3] >> (c & 7) & 1} - self._down
+
+    def _wait_for_fingers(self) -> None:
+        """The server drops a press of a key that is already down, and a held
+        modifier changes what any key means. So wait until the user's fingers
+        are off the keys (the Return that just answered a question), and let go
+        of what is still down after that."""
+        end = time.monotonic() + KEYS_UP_S
+        while held := self._others_down():
+            if time.monotonic() >= end:
+                for code in held:
+                    self._t.XTestFakeKeyEvent(self._c.d, code, 0, 0)
+                self._c.x.XSync(self._c.d, 0)
+                return
+            time.sleep(0.01)
+
     def _key(self, code: int, down: bool) -> None:
         if down:
+            if code not in self._down:
+                self._wait_for_fingers()
+            self._down.add(code)
             OWN.press(("key", code))
+        else:
+            self._down.discard(code)
         self._t.XTestFakeKeyEvent(self._c.d, code, int(down), 0)
         self._c.x.XSync(self._c.d, 0)
 
