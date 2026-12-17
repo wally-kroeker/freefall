@@ -10,9 +10,14 @@ libXtst and libXi. Voice needs the `voice` and `local-stt` extras.
 ## Start, with a model server on this computer or a trusted one
 
     export FREEFALL_LMSTUDIO_BASE_URL=http://127.0.0.1:8082/v1
-    F="freefall run --provider lmstudio:qwen3-vl-8b --decider local --stt parakeet:v3"
+    F="freefall run --provider lmstudio:qwen3-vl-8b --decider local --stt whisper:small"
     $F --text "click the search box"       # dry run: plans, posts nothing
     $F --text "click the search box" --live  # acts; asks you to type `live` first
+
+Name `--provider` and `--decider` every time. The default checker is a hosted
+OpenAI model that gets the screenshot too if an OpenAI key is in the environment.
+Install the speech model first: `freefall speech-model install whisper:small`.
+(`parakeet:v3` cannot be downloaded at the moment, upstream issue #1720.)
 
 Before typing text it asks in its terminal, because it cannot read which field
 has the focus. Answer `y` there; it then goes back to the app by itself.
@@ -27,6 +32,11 @@ Moving the mouse or pressing a key interrupts what it is doing.
 - It sees the whole monitor. With a hosted `--provider` the screenshot and the
   request go to that company every turn.
 - Run logs, including typed text, are kept in `runs/` where it was started.
+- It cannot read button names here, so the check that asks before pressing Send,
+  Delete or Pay does not work for clicks. The key-combination rules and the
+  deny list still apply. Do not use it signed in to anything that matters.
+- Through a remote desktop in a browser, keep the tab windowed: a fullscreen
+  browser can keep Esc for itself.
 - One request per run. No accessibility tree, no Live conversation mode, no
   push-to-talk key, no spoken replies, no on-screen drawing.
 - Text the keyboard layout cannot type is refused.
