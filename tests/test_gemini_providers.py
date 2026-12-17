@@ -207,7 +207,7 @@ def test_grid_denormalize_points_and_bounds():
             {"x": 500, "y": 100, "text": "Freefall", "clear_before_typing": True},
             [
                 "click 640 80",
-                "press ctrl+a" if sys.platform == "win32" else "press cmd+a",
+                "press cmd+a" if sys.platform == "darwin" else "press ctrl+a",
                 "press delete",
                 'type "Freefall"',
             ],

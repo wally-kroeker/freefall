@@ -260,7 +260,7 @@ def action_to_lines(
                 return [_unsupported_say(action, data, "invalid x/y for type")]
             lines.append(f"click {pt[0]} {pt[1]}")
         if data.get("clear_before_typing"):
-            lines.append("press ctrl+a" if sys.platform == "win32" else "press cmd+a")
+            lines.append("press cmd+a" if sys.platform == "darwin" else "press ctrl+a")
             lines.append("press delete")
         text = data.get("text")
         if isinstance(text, str) and text:
