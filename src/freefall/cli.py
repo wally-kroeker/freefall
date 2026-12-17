@@ -1284,7 +1284,9 @@ def cmd_talk(args) -> int:
         cfg.dry_run = False
     from .live import DEFAULT_LIVE
     from .safety.acting import AgentActing
-    from .talk import talk
+    from .talk import GROUNDER, talk
+
+    cfg.grounder = args.grounder or GROUNDER
 
     spec = args.live_provider or cfg.live_provider or DEFAULT_LIVE
     print(f"Your microphone and this screen go to {spec} until you end the conversation.")
@@ -1559,6 +1561,7 @@ def build_parser() -> argparse.ArgumentParser:
     t = sub.add_parser("talk", help="talk with a Live model that sees the screen, answers aloud and acts")
     common(t)
     t.add_argument("--live-provider", help="Live model, e.g. gemini-live:gemini-live-1 (the default)")
+    t.add_argument("--grounder", help="vision model that finds what to click (default: gemini:gemini-3.5-flash)")
     t.add_argument("--provider", help="planner for long jobs the Live model hands over, vendor:model")
     t.add_argument("--decider", help="safety check: local | vendor:model")
     t.add_argument("--live", action="store_true", help="inject real input (without it nothing is clicked or typed)")

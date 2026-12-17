@@ -316,7 +316,8 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        notes = getattr(self.s, "live_notes", "")  # what this client adds about itself
+        await self.backend.connect(f"{LIVE_PROMPT}\n\n{notes}" if notes else LIVE_PROMPT, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),

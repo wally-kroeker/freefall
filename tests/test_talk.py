@@ -124,3 +124,21 @@ def test_keys_never_go_to_its_own_terminal(monkeypatch, tmp_path):
         assert c.executor.backend.events == []
         assert not any(text.startswith("asked: ") for text in lines)
         assert "own terminal" in out[-1], out
+
+
+def test_failed_tool_calls_are_shown_once():
+    from freefall.talk import show_failures
+
+    trace = [
+        {
+            "tool": "act",
+            "args": {"lines": ['click @"address bar"']},
+            "result": {"ok": False, "error": "could not find it"},
+        },
+        {"tool": "act", "args": {"lines": ["wait 1"]}, "result": {"ok": True}},
+        {"user": "hello"},
+    ]
+    lines: list[str] = []
+    n = show_failures(trace, 0, lines.append)
+    assert show_failures(trace, n, lines.append) == 3
+    assert len(lines) == 1 and "could not find it" in lines[0]
